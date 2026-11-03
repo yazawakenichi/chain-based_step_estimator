@@ -28,6 +28,7 @@ def main() -> None:
     p.add_argument('--only-val', action='store_true', help='ckpt の学習時に検証に回した bag だけ評価する')
     p.add_argument('--tolerance', type=float, default=0.5)
     p.add_argument('--onset-k', type=int, default=3)
+    p.add_argument('--threshold', type=float, default=0.5)
     p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
     p.add_argument('--no-plot', action='store_true')
     args = p.parse_args()
@@ -36,13 +37,14 @@ def main() -> None:
     task = get_task(ckpt['task'])
     feat_cfg = ckpt['features']
     column = ckpt.get('args', {}).get('column')
-    bags = load_dataset(args.dataset_dir, *([column] if column else []), exclude=args.exclude)
+    bags = load_dataset(args.dataset_dir, *([column] if column else []), exclude=args.exclude,
+                        extra=feat_cfg.get('extra', []))
     if args.only_val:
         val = set(ckpt.get('val_bags', []))
         bags = [b for b in bags if b.rel in val]
 
     out_dir = args.out or args.ckpt.parent / f'predict_{args.dataset_dir.expanduser().resolve().name}'
-    metrics, preds = evaluate(model, bags, task, heads, feat_cfg, args.device, args.tolerance, args.onset_k)
+    metrics, preds = evaluate(model, bags, task, heads, feat_cfg, args.device, args.tolerance, args.onset_k, args.threshold)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / 'metrics.json').write_text(json.dumps(metrics, indent=2, ensure_ascii=False))
     save_reports(out_dir, bags, preds, metrics, task, heads, feat_cfg, plot=not args.no_plot)

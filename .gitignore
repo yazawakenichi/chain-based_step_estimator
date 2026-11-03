@@ -19,3 +19,10 @@ venv/
 *.swp
 *~
 .DS_Store
+
+# report.tex のビルド生成物
+docs/*.aux
+docs/*.log
+docs/*.dvi
+docs/*.out
+docs/*.toc

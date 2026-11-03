@@ -1,6 +1,6 @@
 """bag_labeler のデータセットから RNN を学習してチェックポイントを作る.
 
-    python3 train.py <データセットのディレクトリ> [--task contact_state] [--val-ratio 0.2]
+    python3 train.py <データセットのディレクトリ> [--task contact_onset] [--val-ratio 0.2]
 
 --val-ratio 0 で全データ学習 (検証なし、最終エポックを保存)。
 """
@@ -18,20 +18,23 @@ import numpy as np
 import torch
 from torch import nn
 
-from dataset import DEFAULT_COLUMN, Bag, load_dataset
+from dataset import DEFAULT_COLUMN, EXTRA_ALIASES, Bag, load_dataset, resolve_extra
 from estimator import StepRNN, compute_features, fit_feature_config, load_checkpoint, save_checkpoint
 from evaluate import evaluate, format_metrics, save_reports
-from tasks import IGNORE, TASKS, get_task
+from tasks import IGNORE, TASKS, Head, Task, get_task
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     task_help = '\n'.join(f'  {t.name}: {t.description}' for t in TASKS.values())
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument('dataset_dir', type=Path)
-    p.add_argument('--task', default='contact_state', choices=list(TASKS), help=f'推定対象\n{task_help}')
+    p.add_argument('--task', default='contact_onset', choices=list(TASKS), help=f'推定対象\n{task_help}')
     p.add_argument('--column', default=DEFAULT_COLUMN, help='入力に使う CSV の列')
+    p.add_argument('--extra', action='append', default=[],
+                   help="db3 から追加で読む入力 ('トピック|フィールド' または短縮名。複数可)\n"
+                        + ', '.join(f'{k}={v}' for k, v in EXTRA_ALIASES.items()))
     p.add_argument('--exclude', action='append', default=[],
                    help="除外する bag の相対パス (fnmatch。複数可。例: 'sakamichi/*')")
     p.add_argument('--val-ratio', type=float, default=0.2,
@@ -55,13 +58,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--tolerance', type=float, default=0.5,
                    help='接触検出の評価で、正解より何秒前までの検出を許すか')
     p.add_argument('--onset-k', type=int, default=3,
-                   help='接触検出の評価で、陽性が何行続いたら検出とみなすか')
+                   help='接触検出の評価で、接触確率が --threshold 以上の行が何行続いたら検出とみなすか')
+    p.add_argument('--threshold', type=float, default=0.5, help='接触検出の評価で使う接触確率のしきい値')
     p.add_argument('--out', type=Path, default=SCRIPT_DIR / 'runs', help='出力先の親ディレクトリ')
     p.add_argument('--name', default=None, help='出力ディレクトリ名 (既定: 日時_タスク名)')
     p.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    p.add_argument('--log-every', type=int, default=10)
+    p.add_argument('--log-every', type=int, default=10, help='何エポックごとに表示するか (0 で表示しない)')
     p.add_argument('--no-plot', action='store_true', help='検証 bag ごとのプロットを出さない')
-    return p.parse_args()
+    return p
 
 
 def split_bags(bags: list[Bag], val_ratio: float, rng: np.random.Generator) -> tuple[list[Bag], list[Bag]]:
@@ -89,12 +93,18 @@ def crop_start(bag: Bag, baseline_n: int, rng: np.random.Generator) -> int:
 
 
 def make_batch(bags: list[Bag], targets: dict, head_names: list[str], feat_cfg: dict,
-               rng: np.random.Generator | None, device):
-    """パディングした (特徴量 [B, T, F], {ヘッド名: 教師 [B, T]}) を作る。rng を渡すと先頭をランダムに切る."""
+               rng: np.random.Generator | None, device, cache: dict | None = None):
+    """パディングした (特徴量 [B, T, F], {ヘッド名: 教師 [B, T]}) を作る.
+
+    rng を渡すと先頭をランダムに切る。切らないときは cache ({bag: 特徴量}) があれば使う。
+    """
     xs, ys = [], {h: [] for h in head_names}
     for b in bags:
         s = crop_start(b, feat_cfg['baseline_n'], rng) if rng is not None else 0
-        xs.append(compute_features(b.raw[s:], feat_cfg))
+        if s == 0 and cache is not None and b.rel in cache:
+            xs.append(cache[b.rel])
+        else:
+            xs.append(compute_features(b.raw[s:], feat_cfg, {k: v[s:] for k, v in b.extra.items()}))
         for h in head_names:
             ys[h].append(targets[b.rel][h][s:])
     T = max(len(x) for x in xs)
@@ -115,18 +125,74 @@ def class_weights(bags: list[Bag], targets: dict, head: str, n_classes: int) -> 
     return torch.tensor(w, dtype=torch.float32)
 
 
+def model_config(args: argparse.Namespace, feat_cfg: dict) -> dict:
+    return {'in_dim': len(feat_cfg['names']), 'rnn': args.rnn, 'hidden': args.hidden,
+            'layers': args.layers, 'dropout': args.dropout}
+
+
+def train_model(args: argparse.Namespace, task: Task, heads: list[Head], train_bags: list[Bag],
+                targets: dict, device, rng: np.random.Generator, on_epoch=None):
+    """train_bags でモデルを学習する。→ (model, model_cfg, feat_cfg, history).
+
+    on_epoch(epoch, model, row, loss_fn, feat_cfg) をエポックごとに呼ぶ (row に指標を足すと history に残る)。
+    """
+    head_names = [h.name for h in heads]
+    feat_cfg = fit_feature_config(train_bags, args.baseline_n, resolve_extra(args.extra))
+    model_cfg = model_config(args, feat_cfg)
+    model = StepRNN(heads={h.name: len(h.classes) for h in heads}, **model_cfg).to(device)
+    losses = {}
+    for h in heads:
+        w = class_weights(train_bags, targets, h.name, len(h.classes)).to(device) if args.class_weight else None
+        losses[h.name] = nn.CrossEntropyLoss(weight=w, ignore_index=IGNORE)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    cache = {b.rel: compute_features(b.raw, feat_cfg, b.extra) for b in train_bags}
+
+    def loss_fn(x, y):
+        logits, _ = model(x)
+        total = 0.0
+        for name, fn in losses.items():
+            if (y[name] != IGNORE).any():
+                total = total + fn(logits[name].flatten(0, 1), y[name].flatten())
+        return total
+
+    history = []
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        order = rng.permutation(len(train_bags))
+        train_loss, n = 0.0, 0
+        for i in range(0, len(order), args.batch_size):
+            batch = [train_bags[j] for j in order[i:i + args.batch_size]]
+            x, y = make_batch(batch, targets, head_names, feat_cfg,
+                              rng if args.crop else None, device, cache)
+            loss = loss_fn(x, y)
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+            train_loss += loss.item() * len(batch)
+            n += len(batch)
+        sched.step()
+        row = {'epoch': epoch, 'train_loss': train_loss / n}
+        if on_epoch is not None:
+            on_epoch(epoch, model, row, loss_fn, feat_cfg)
+        history.append(row)
+        if args.log_every > 0 and (epoch % args.log_every == 0 or epoch == 1 or epoch == args.epochs):
+            print(' '.join(f'{k}={v:.4f}' if isinstance(v, float) else f'{k}={v}' for k, v in row.items()))
+    return model, model_cfg, feat_cfg, history
+
+
 def main() -> None:
-    args = parse_args()
+    args = build_parser().parse_args()
     rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
     task = get_task(args.task)
 
-    bags = load_dataset(args.dataset_dir, args.column, args.exclude, min_len=args.baseline_n + 1)
+    bags = load_dataset(args.dataset_dir, args.column, args.exclude, min_len=args.baseline_n + 1, extra=args.extra)
     heads = task.build_heads(bags)
     head_names = [h.name for h in heads]
     train_bags, val_bags = split_bags(bags, args.val_ratio, rng)
     targets = {b.rel: task.make_targets(b, heads) for b in bags}
-    feat_cfg = fit_feature_config([b.raw for b in train_bags], args.baseline_n)
 
     run_name = args.name or f'{time.strftime("%Y%m%d-%H%M%S")}_{task.name}'
     out_dir = args.out / run_name
@@ -142,64 +208,31 @@ def main() -> None:
     print(f'out: {out_dir}')
 
     device = torch.device(args.device)
-    model_cfg = {'in_dim': len(feat_cfg['names']), 'rnn': args.rnn, 'hidden': args.hidden,
-                 'layers': args.layers, 'dropout': args.dropout}
-    model = StepRNN(heads={h.name: len(h.classes) for h in heads}, **model_cfg).to(device)
-    losses = {}
-    for h in heads:
-        w = class_weights(train_bags, targets, h.name, len(h.classes)).to(device) if args.class_weight else None
-        losses[h.name] = nn.CrossEntropyLoss(weight=w, ignore_index=IGNORE)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
-
-    def batch_loss(x, y):
-        logits, _ = model(x)
-        total = 0.0
-        for name, fn in losses.items():
-            if (y[name] != IGNORE).any():
-                total = total + fn(logits[name].flatten(0, 1), y[name].flatten())
-        return total
-
     ckpt_extra = {'train_bags': [b.rel for b in train_bags], 'val_bags': [b.rel for b in val_bags],
                   'args': config}
-    history = []
-    best_score, best_epoch, best_metrics = -1.0, None, None
     main_head = task.onset_head
-    for epoch in range(1, args.epochs + 1):
-        model.train()
-        order = rng.permutation(len(train_bags))
-        train_loss, n = 0.0, 0
-        for i in range(0, len(order), args.batch_size):
-            batch = [train_bags[j] for j in order[i:i + args.batch_size]]
-            x, y = make_batch(batch, targets, head_names, feat_cfg,
-                              rng if args.crop else None, device)
-            loss = batch_loss(x, y)
-            opt.zero_grad()
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            train_loss += loss.item() * len(batch)
-            n += len(batch)
-        sched.step()
-        row = {'epoch': epoch, 'train_loss': train_loss / n}
+    best = {'score': -1.0, 'epoch': None}
 
-        if val_bags:
-            model.eval()
-            with torch.no_grad():
-                x, y = make_batch(val_bags, targets, head_names, feat_cfg, None, device)
-                row['val_loss'] = float(batch_loss(x, y))
-            metrics, _ = evaluate(model, val_bags, task, heads, feat_cfg, device, args.tolerance, args.onset_k)
-            for name, m in metrics['heads'].items():
-                row[f'val_{name}_macro_f1'] = m['macro_f1']
-            row.update({f'val_onset_{k}': v for k, v in metrics['onset']['counts'].items()})
-            score = metrics['heads'][main_head]['macro_f1']
-            if score > best_score:
-                best_score, best_epoch, best_metrics = score, epoch, metrics
-                save_checkpoint(out_dir / 'best.ckpt', model, model_cfg, task.name, heads, feat_cfg,
-                                epoch=epoch, val_metrics=_json_safe(metrics), **ckpt_extra)
-        history.append(row)
-        if epoch % args.log_every == 0 or epoch == 1 or epoch == args.epochs:
-            print(' '.join(f'{k}={v:.4f}' if isinstance(v, float) else f'{k}={v}' for k, v in row.items()))
+    def on_epoch(epoch, model, row, loss_fn, feat_cfg):
+        if not val_bags:
+            return
+        model.eval()
+        with torch.no_grad():
+            x, y = make_batch(val_bags, targets, head_names, feat_cfg, None, device)
+            row['val_loss'] = float(loss_fn(x, y))
+        metrics, _ = evaluate(model, val_bags, task, heads, feat_cfg, device,
+                              args.tolerance, args.onset_k, args.threshold)
+        for name, m in metrics['heads'].items():
+            row[f'val_{name}_macro_f1'] = m['macro_f1']
+        o = metrics['onset']
+        row.update({'val_detected': o['detected'], 'val_false_alarms': o['false_alarms']})
+        score = metrics['heads'][main_head]['macro_f1']
+        if score > best['score']:
+            best.update(score=score, epoch=epoch)
+            save_checkpoint(out_dir / 'best.ckpt', model, model_config(args, feat_cfg), task.name, heads,
+                            feat_cfg, epoch=epoch, val_metrics=_json_safe(metrics), **ckpt_extra)
+
+    model, model_cfg, feat_cfg, history = train_model(args, task, heads, train_bags, targets, device, rng, on_epoch)
 
     save_checkpoint(out_dir / 'last.ckpt', model, model_cfg, task.name, heads, feat_cfg,
                     epoch=args.epochs, **ckpt_extra)
@@ -212,11 +245,12 @@ def main() -> None:
     if val_bags:
         # 検証の結果は best.ckpt の時点のもの
         best_model, _, _ = load_checkpoint(out_dir / 'best.ckpt', device)
-        metrics, preds = evaluate(best_model, val_bags, task, heads, feat_cfg, device, args.tolerance, args.onset_k)
+        metrics, preds = evaluate(best_model, val_bags, task, heads, feat_cfg, device,
+                                  args.tolerance, args.onset_k, args.threshold)
         (out_dir / 'metrics.json').write_text(json.dumps(
-            {'best_epoch': best_epoch, **_json_safe(metrics)}, indent=2, ensure_ascii=False))
+            {'best_epoch': best['epoch'], **_json_safe(metrics)}, indent=2, ensure_ascii=False))
         save_reports(out_dir / 'val', val_bags, preds, metrics, task, heads, feat_cfg, plot=not args.no_plot)
-        print(f'\n=== val (best epoch {best_epoch}, {main_head} macro_f1={best_score:.3f}) ===')
+        print(f'\n=== val (best epoch {best["epoch"]}, {main_head} macro_f1={best["score"]:.3f}) ===')
         print(format_metrics(metrics))
         print(f'\nckpt: {out_dir / "best.ckpt"} (最終エポック: {out_dir / "last.ckpt"})')
     else:

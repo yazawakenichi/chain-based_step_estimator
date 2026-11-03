@@ -14,7 +14,6 @@ from torch import nn
 
 from tasks import Head
 
-FEATURE_NAMES = ('level', 'diff')
 CKPT_FORMAT = 1
 
 
@@ -33,22 +32,34 @@ def causal_baseline(raw: np.ndarray, baseline_n: int) -> np.ndarray:
     return out
 
 
-def raw_features(raw: np.ndarray, baseline_n: int) -> np.ndarray:
-    """スケーリング前の特徴量 [T, 2]: (ベースラインからの差, 前サンプルとの差)."""
-    level = raw - causal_baseline(raw, baseline_n)
-    diff = np.diff(raw, prepend=raw[:1])
-    return np.stack([level, diff], axis=1)
+def raw_features(raw: np.ndarray, baseline_n: int, extra: list[np.ndarray] = ()) -> np.ndarray:
+    """スケーリング前の特徴量 [T, 2 + 2E].
+
+    hx711: (ベースラインからの差, 前サンプルとの差)。追加の入力 (速度など): (値, 前サンプルとの差)。
+    """
+    cols = [raw - causal_baseline(raw, baseline_n), np.diff(raw, prepend=raw[:1])]
+    for x in extra:
+        cols += [x, np.diff(x, prepend=x[:1])]
+    return np.stack(cols, axis=1)
 
 
-def fit_feature_config(raws: list[np.ndarray], baseline_n: int) -> dict:
-    f = np.concatenate([raw_features(r, baseline_n) for r in raws])
+def feature_names(extra: list[str]) -> list[str]:
+    return ['level', 'diff'] + [f'{e}{suffix}' for e in extra for suffix in ('', ':diff')]
+
+
+def fit_feature_config(bags, baseline_n: int, extra: list[str] = ()) -> dict:
+    """bags (dataset.Bag) から特徴量のスケールを決める。extra は使う追加の入力 ('トピック|フィールド')."""
+    f = np.concatenate([raw_features(b.raw, baseline_n, [b.extra[e] for e in extra]) for b in bags])
     scale = f.std(axis=0)
     scale[scale == 0] = 1.0
-    return {'baseline_n': baseline_n, 'names': list(FEATURE_NAMES), 'scale': scale.tolist()}
+    return {'baseline_n': baseline_n, 'extra': list(extra), 'names': feature_names(list(extra)),
+            'scale': scale.tolist()}
 
 
-def compute_features(raw: np.ndarray, feat_cfg: dict) -> np.ndarray:
-    f = raw_features(raw, feat_cfg['baseline_n']) / np.asarray(feat_cfg['scale'])
+def compute_features(raw: np.ndarray, feat_cfg: dict, extra: dict[str, np.ndarray] | None = None) -> np.ndarray:
+    """extra は {'トピック|フィールド': [T]} (feat_cfg['extra'] の分だけ使う)."""
+    xs = [extra[e] for e in feat_cfg.get('extra', [])]
+    f = raw_features(raw, feat_cfg['baseline_n'], xs) / np.asarray(feat_cfg['scale'])
     return f.astype(np.float32)
 
 
@@ -101,10 +112,10 @@ def load_checkpoint(path: Path, device: str | torch.device = 'cpu'):
 # --- 推論 ---------------------------------------------------------------
 
 @torch.no_grad()
-def predict_sequence(model: StepRNN, raw: np.ndarray, feat_cfg: dict,
-                     device: str | torch.device = 'cpu') -> dict[str, np.ndarray]:
+def predict_sequence(model: StepRNN, raw: np.ndarray, feat_cfg: dict, device: str | torch.device = 'cpu',
+                     extra: dict[str, np.ndarray] | None = None) -> dict[str, np.ndarray]:
     """bag 全体を一度に推論する。→ {ヘッド名: クラス確率 [T, C]}."""
-    x = torch.from_numpy(compute_features(raw, feat_cfg))[None].to(device)
+    x = torch.from_numpy(compute_features(raw, feat_cfg, extra))[None].to(device)
     logits, _ = model(x)
     return {k: v[0].softmax(-1).cpu().numpy() for k, v in logits.items()}
 
@@ -115,6 +126,9 @@ class StreamingEstimator:
         est = StreamingEstimator('runs/xxx/best.ckpt')
         for value in hx711_stream:
             probs = est.update(value)   # {'contact': array([p_free, p_contact])}
+
+    --extra で速度などを入れたモデルは、ckpt.features['extra'] の順に値を渡す:
+            probs = est.update(value, extra=[cmd_vel_x, ...])
     """
 
     def __init__(self, ckpt_path: str | Path, device: str = 'cpu'):
@@ -128,17 +142,25 @@ class StreamingEstimator:
         self._first: list[float] = []
         self._baseline = 0.0
         self._prev: float | None = None
+        self._prev_extra: np.ndarray | None = None
         self._h = None
 
     @torch.no_grad()
-    def update(self, raw: float) -> dict[str, np.ndarray]:
+    def update(self, raw: float, extra=()) -> dict[str, np.ndarray]:
         raw = float(raw)
+        extra = np.asarray(extra, dtype=np.float64)
+        if len(extra) != len(self.feat_cfg.get('extra', [])):
+            raise ValueError(f'extra には {self.feat_cfg.get("extra", [])} の値を順に渡す')
         if len(self._first) < self.feat_cfg['baseline_n']:
             self._first.append(raw)
             self._baseline = float(np.median(self._first))
         diff = 0.0 if self._prev is None else raw - self._prev
-        self._prev = raw
-        f = np.array([raw - self._baseline, diff]) / self._scale
+        extra_diff = np.zeros_like(extra) if self._prev_extra is None else extra - self._prev_extra
+        self._prev, self._prev_extra = raw, extra
+        cols = [raw - self._baseline, diff]
+        for x, dx in zip(extra, extra_diff):
+            cols += [x, dx]
+        f = np.array(cols) / self._scale
         x = torch.tensor(f, dtype=torch.float32, device=self.device)[None, None]
         logits, self._h = self.model(x, self._h)
         return {k: v[0, 0].softmax(-1).cpu().numpy() for k, v in logits.items()}

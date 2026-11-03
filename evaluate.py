@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from dataset import Bag
+from detection import alarm, contact_prob, evaluate_detection, format_summary
 from estimator import StepRNN, predict_sequence, raw_features
 from tasks import IGNORE, Head, Task
 
@@ -38,72 +39,21 @@ def classification_metrics(y_true: np.ndarray, y_pred: np.ndarray, classes: tupl
     }
 
 
-def detect_onset(pred_contact: np.ndarray, warmup: int, k: int) -> int | None:
-    """陽性が k 行続いたら検出とし、その k 行目の行を返す (因果的なのでオンラインでも同じ規則で使える).
-
-    先頭 warmup 行 (ベースラインが決まるまで) は判定しない。
-    """
-    run = 0
-    for t in range(warmup, len(pred_contact)):
-        run = run + 1 if pred_contact[t] else 0
-        if run >= k:
-            return t
-    return None
-
-
-def onset_result(bag: Bag, pred_i: int | None, tolerance: float) -> dict:
-    """1 bag の接触検出の結果 (pred_i は detect_onset() の結果).
-
-    status:
-      ok          接触後 (または正解の tolerance 秒前以降) に初めて検出した
-      early       正解の接触時刻より tolerance 秒以上前に検出した (誤検出)
-      miss        接触したのに一度も検出しなかった
-      clean       接触しない bag で一度も検出しなかった
-      false_alarm 接触しない bag で検出した
-    delay は検出時刻 - 正解の接触時刻 [s]。
-    """
-    true_i = bag.onset_index()
-    true_t = float(bag.elapsed[true_i]) if true_i is not None else None
-    pred_t = float(bag.elapsed[pred_i]) if pred_i is not None else None
-    if true_i is None:
-        status = 'clean' if pred_i is None else 'false_alarm'
-        delay = None
-    elif pred_i is None:
-        status, delay = 'miss', None
-    else:
-        delay = pred_t - true_t
-        status = 'early' if delay < -tolerance else 'ok'
-    return {'bag': bag.rel, 'true_onset': true_t, 'pred_onset': pred_t, 'delay': delay, 'status': status}
-
-
-def summarize_onsets(rows: list[dict]) -> dict:
-    counts = {s: sum(r['status'] == s for r in rows)
-              for s in ('ok', 'early', 'miss', 'clean', 'false_alarm')}
-    delays = np.array([r['delay'] for r in rows if r['status'] == 'ok'])
-    return {
-        'counts': counts,
-        'delay_mean': float(delays.mean()) if len(delays) else None,
-        'delay_median': float(np.median(delays)) if len(delays) else None,
-        'delay_max': float(delays.max()) if len(delays) else None,
-    }
-
-
 def evaluate(model: StepRNN, bags: list[Bag], task: Task, heads: list[Head], feat_cfg: dict,
-             device, tolerance: float = 0.5, onset_k: int = 3
+             device, tolerance: float = 0.5, onset_k: int = 3, threshold: float = 0.5
              ) -> tuple[dict, dict[str, dict[str, np.ndarray]]]:
     """→ (指標, {bag: {ヘッド名: 確率 [T, C]}})."""
     model.eval()
-    preds = {b.rel: predict_sequence(model, b.raw, feat_cfg, device) for b in bags}
+    preds = {b.rel: predict_sequence(model, b.raw, feat_cfg, device, b.extra) for b in bags}
     targets = {b.rel: task.make_targets(b, heads) for b in bags}
     metrics = {'heads': {}}
     for h in heads:
         y_true = np.concatenate([targets[b.rel][h.name] for b in bags])
         y_pred = np.concatenate([preds[b.rel][h.name].argmax(-1) for b in bags])
         metrics['heads'][h.name] = classification_metrics(y_true, y_pred, h.classes)
-    warmup = feat_cfg['baseline_n']
-    rows = [onset_result(b, detect_onset(preds[b.rel][task.onset_head].argmax(-1) != 0, warmup, onset_k),
-                         tolerance) for b in bags]
-    metrics['onset'] = summarize_onsets(rows)
+    p_contact = {b.rel: contact_prob(preds[b.rel][task.onset_head]) for b in bags}
+    summary, rows = evaluate_detection(bags, p_contact, threshold, onset_k, feat_cfg['baseline_n'], tolerance)
+    metrics['onset'] = {'threshold': threshold, 'k': onset_k, 'tolerance': tolerance, **summary}
     metrics['onset_per_bag'] = rows
     return metrics, preds
 
@@ -120,10 +70,7 @@ def format_metrics(metrics: dict) -> str:
             lines.append(f'  {c:>{w}}  ' + ' '.join(f'{v:>8}' for v in row)
                          + f'   {pc["recall"]:.3f}   {pc["precision"]:.3f}')
     o = metrics['onset']
-    lines.append('[onset] ' + ' '.join(f'{k}={v}' for k, v in o['counts'].items()))
-    if o['delay_mean'] is not None:
-        lines.append(f'  delay mean={o["delay_mean"]:+.3f}s median={o["delay_median"]:+.3f}s '
-                     f'max={o["delay_max"]:+.3f}s')
+    lines.append(f'[onset thr={o["threshold"]} k={o["k"]}] {format_summary(o)}')
     return '\n'.join(lines)
 
 
@@ -142,7 +89,8 @@ LABEL_COLORS = {1: '#f4a261', 2: '#e76f51'}
 
 
 def plot_bag(path: Path, bag: Bag, probs: dict[str, np.ndarray], task: Task, heads: list[Head],
-             feat_cfg: dict, onset: dict | None = None) -> None:
+             feat_cfg: dict, onset: dict | None = None, alarm_: np.ndarray | None = None) -> None:
+    """onset は detection.bag_detection() の結果、alarm_ は警報の行 (青い帯で描く)."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -158,8 +106,9 @@ def plot_bag(path: Path, bag: Bag, probs: dict[str, np.ndarray], task: Task, hea
         for lab, color in LABEL_COLORS.items():
             ax.fill_between(t, 0, 1, where=bag.label == lab, color=color, alpha=0.25,
                             transform=ax.get_xaxis_transform(), step='post', lw=0)
-        if onset and onset['pred_onset'] is not None:
-            ax.axvline(onset['pred_onset'], color='tab:blue', ls='--', lw=1)
+        if alarm_ is not None:
+            ax.fill_between(t, 0, 0.06, where=alarm_, color='tab:blue', alpha=0.8,
+                            transform=ax.get_xaxis_transform(), step='post', lw=0)
     for ax, h in zip(axes[1:], heads):
         p = probs[h.name]
         for i, c in enumerate(h.classes):
@@ -178,8 +127,13 @@ def plot_bag(path: Path, bag: Bag, probs: dict[str, np.ndarray], task: Task, hea
     axes[-1].set_xlabel('elapsed [s]')
     title = bag.rel
     if onset:
-        d = f' delay={onset["delay"]:+.2f}s' if onset['delay'] is not None else ''
-        title += f'  [{onset["status"]}{d}]'
+        if 'onset' in onset:
+            status = 'ok' if onset['detected'] else 'late' if onset['late'] else 'miss'
+            if onset['detected']:
+                status += f' delay={onset["delay"]:+.2f}s'
+        else:
+            status = 'no contact'
+        title += f'  [{status}, false alarms={onset["false_alarms"]}]'
     fig.suptitle(title, fontsize=9)
     fig.tight_layout()
     fig.savefig(path, dpi=100)
@@ -192,8 +146,10 @@ def save_reports(out_dir: Path, bags: list[Bag], preds: dict, metrics: dict, tas
     pred_dir = out_dir / 'predictions'
     pred_dir.mkdir(parents=True, exist_ok=True)
     onsets = {r['bag']: r for r in metrics['onset_per_bag']}
+    o = metrics['onset']
     for b in bags:
         stem = b.rel.replace('/', '__')
         write_predictions_csv(pred_dir / f'{stem}.csv', b, preds[b.rel], heads)
         if plot:
-            plot_bag(pred_dir / f'{stem}.png', b, preds[b.rel], task, heads, feat_cfg, onsets[b.rel])
+            a = alarm(contact_prob(preds[b.rel][task.onset_head]), o['threshold'], o['k'], feat_cfg['baseline_n'])
+            plot_bag(pred_dir / f'{stem}.png', b, preds[b.rel], task, heads, feat_cfg, onsets[b.rel], a)
