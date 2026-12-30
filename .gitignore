@@ -1,5 +1,4 @@
-# 学習・推論の出力 (ckpt, metrics, プロット)
-runs/
+# 学習・推論の出力 (ckpt, metrics, プロット) は runs/ に置き、リポジトリに入れる
 *.ckpt
 *.pt
 *.pth
@@ -26,3 +25,6 @@ docs/*.log
 docs/*.dvi
 docs/*.out
 docs/*.toc
+
+# runs/ の ckpt は修論の結果なので入れる
+!runs/**/*.ckpt

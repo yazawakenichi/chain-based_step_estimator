@@ -1,0 +1,27 @@
+{
+  "dataset_dir": "/home/yazawa/raspicat2/rosbags/chain/tsudanuma/tooi/dataset_circuit_v2",
+  "config": [
+    "hx711=",
+    "cmd_vel=--extra cmd_vel",
+    "odom=--extra odom",
+    "both=--extra cmd_vel --extra odom"
+  ],
+  "common": "--task contact_onset",
+  "folds": 5,
+  "seed": 2,
+  "eval_epochs": [
+    100,
+    200
+  ],
+  "fa_budgets": "0.2,0.5,1.0",
+  "tolerance": 0.5,
+  "exclude": [],
+  "out": "/tmp/claude-1000/-home-yazawa-raspicat2-tools-chain-based-step-estimator/c12e43f7-c092-496d-baa0-f3007e49912e/scratchpad/cmp_vel_seed2",
+  "device": "cuda",
+  "configs": {
+    "hx711": "",
+    "cmd_vel": "--extra cmd_vel",
+    "odom": "--extra odom",
+    "both": "--extra cmd_vel --extra odom"
+  }
+}

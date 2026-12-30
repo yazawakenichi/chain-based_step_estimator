@@ -1,0 +1,219 @@
+{
+  "best_epoch": 96,
+  "heads": {
+    "contact": {
+      "accuracy": 0.9172998763032338,
+      "macro_f1": 0.8838462250983645,
+      "per_class": {
+        "free": {
+          "precision": 0.9758064516129032,
+          "recall": 0.9183035714285714,
+          "f1": 0.9461821527138915,
+          "support": 4480
+        },
+        "contact": {
+          "precision": 0.7463617463617463,
+          "recall": 0.9134860050890585,
+          "f1": 0.8215102974828377,
+          "support": 1179
+        }
+      },
+      "confusion": [
+        [
+          4114,
+          366
+        ],
+        [
+          102,
+          1077
+        ]
+      ],
+      "classes": [
+        "free",
+        "contact"
+      ]
+    }
+  },
+  "onset": {
+    "counts": {
+      "ok": 5,
+      "early": 13,
+      "miss": 1,
+      "clean": 1,
+      "false_alarm": 4
+    },
+    "delay_mean": 0.6256875999999998,
+    "delay_median": 0.459384,
+    "delay_max": 1.7473109999999998
+  },
+  "onset_per_bag": [
+    {
+      "bag": "ijo/step_100_down_choku_02/rosbag2_2026_10_22-19_20_13",
+      "true_onset": 11.365469,
+      "pred_onset": 4.645765,
+      "delay": -6.719703999999999,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_100_down_choku_05/rosbag2_2026_10_22-19_03_20",
+      "true_onset": 8.910541,
+      "pred_onset": 3.938,
+      "delay": -4.972541,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_100_down_choku_05/rosbag2_2026_10_22-19_13_42",
+      "true_onset": 6.848583,
+      "pred_onset": 3.718256,
+      "delay": -3.130327,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_100_down_choku_05/rosbag2_2026_10_22-19_03_41",
+      "true_onset": 8.963471,
+      "pred_onset": 4.17549,
+      "delay": -4.787981,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_100_up_choku_02/rosbag2_2026_10_22-19_23_25",
+      "true_onset": 13.180985,
+      "pred_onset": 4.71298,
+      "delay": -8.468005,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_100_up_choku_02/rosbag2_2026_10_11-20_59_49",
+      "true_onset": 16.198317,
+      "pred_onset": 15.369234,
+      "delay": -0.8290829999999989,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_150_down_choku_02/rosbag2_2026_10_11-20_56_13",
+      "true_onset": 8.825279,
+      "pred_onset": 9.285979,
+      "delay": 0.4606999999999992,
+      "status": "ok"
+    },
+    {
+      "bag": "ijo/step_150_down_choku_02/rosbag2_2026_10_22-18_27_46",
+      "true_onset": 17.899518,
+      "pred_onset": 8.778204,
+      "delay": -9.121314,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_150_down_choku_05/rosbag2_2026_10_22-18_49_39",
+      "true_onset": 11.867635,
+      "pred_onset": 5.787707,
+      "delay": -6.079928,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_150_up_choku_02/rosbag2_2026_10_22-18_42_17",
+      "true_onset": 11.69653,
+      "pred_onset": 6.262662,
+      "delay": -5.4338679999999995,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_150_up_choku_05/rosbag2_2026_10_22-18_53_17",
+      "true_onset": 16.122066,
+      "pred_onset": 16.398596,
+      "delay": 0.27653000000000105,
+      "status": "ok"
+    },
+    {
+      "bag": "ijo/step_20_down_choku_02/rosbag2_2026_10_22-20_22_20",
+      "true_onset": 15.348102,
+      "pred_onset": 17.095413,
+      "delay": 1.7473109999999998,
+      "status": "ok"
+    },
+    {
+      "bag": "ijo/step_20_down_choku_05/rosbag2_2026_10_22-20_17_48",
+      "true_onset": 9.637189,
+      "pred_onset": null,
+      "delay": null,
+      "status": "miss"
+    },
+    {
+      "bag": "ijo/step_20_up_choku_02/rosbag2_2026_10_22-20_27_49",
+      "true_onset": 11.778792,
+      "pred_onset": 12.238176,
+      "delay": 0.459384,
+      "status": "ok"
+    },
+    {
+      "bag": "ijo/step_20_up_choku_05/rosbag2_2026_10_22-20_13_59",
+      "true_onset": 7.512867,
+      "pred_onset": 5.120737,
+      "delay": -2.39213,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_50_down_choku_02/rosbag2_2026_10_22-19_54_28",
+      "true_onset": 11.055749,
+      "pred_onset": 4.889191,
+      "delay": -6.166558,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_50_down_choku_05/rosbag2_2026_10_22-19_58_28",
+      "true_onset": 7.028252,
+      "pred_onset": 3.899146,
+      "delay": -3.129106,
+      "status": "early"
+    },
+    {
+      "bag": "ijo/step_50_up_choku_02/rosbag2_2026_10_22-19_50_25",
+      "true_onset": 14.074747,
+      "pred_onset": 14.25926,
+      "delay": 0.18451299999999904,
+      "status": "ok"
+    },
+    {
+      "bag": "ijo/step_50_up_choku_05/rosbag2_2026_10_22-20_03_25",
+      "true_onset": 4.783392,
+      "pred_onset": 3.035694,
+      "delay": -1.7476980000000002,
+      "status": "early"
+    },
+    {
+      "bag": "sakamichi/sakamichi_down_05/rosbag2_2026_10_22-20_54_37",
+      "true_onset": null,
+      "pred_onset": 2.944489,
+      "delay": null,
+      "status": "false_alarm"
+    },
+    {
+      "bag": "sakamichi/sakamichi_up_05/rosbag2_2026_10_22-21_05_34",
+      "true_onset": null,
+      "pred_onset": 3.939048,
+      "delay": null,
+      "status": "false_alarm"
+    },
+    {
+      "bag": "seijo/douro_choku_02/rosbag2_2026_10_22-20_35_10",
+      "true_onset": null,
+      "pred_onset": 2.506183,
+      "delay": null,
+      "status": "false_alarm"
+    },
+    {
+      "bag": "seijo/douro_choku_05/rosbag2_2026_10_22-20_48_39",
+      "true_onset": null,
+      "pred_onset": null,
+      "delay": null,
+      "status": "clean"
+    },
+    {
+      "bag": "seijo/douro_choku_stop_and_go_0_05/rosbag2_2026_10_22-21_11_57",
+      "true_onset": null,
+      "pred_onset": 1.919487,
+      "delay": null,
+      "status": "false_alarm"
+    }
+  ]
+}

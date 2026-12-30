@@ -1,0 +1,34 @@
+bags=118 (接触あり 91) folds=5 eval_epochs=[100, 200]
+out: runs/report/frozen_seed2
+  [cmd_vel] fold 1/5 (94 train / 24 val) 11s
+  [cmd_vel] fold 2/5 (94 train / 24 val) 10s
+  [cmd_vel] fold 3/5 (94 train / 24 val) 10s
+  [cmd_vel] fold 4/5 (95 train / 23 val) 10s
+  [cmd_vel] fold 5/5 (95 train / 23 val) 10s
+  [odom] fold 1/5 (94 train / 24 val) 10s
+  [odom] fold 2/5 (94 train / 24 val) 10s
+  [odom] fold 3/5 (94 train / 24 val) 10s
+  [odom] fold 4/5 (95 train / 23 val) 11s
+  [odom] fold 5/5 (95 train / 23 val) 10s
+  [both] fold 1/5 (94 train / 24 val) 10s
+  [both] fold 2/5 (94 train / 24 val) 11s
+  [both] fold 3/5 (94 train / 24 val) 11s
+  [both] fold 4/5 (95 train / 23 val) 11s
+  [both] fold 5/5 (95 train / 23 val) 11s
+
+接触あり 91 bag (うち人の停止が接触より前で対象外 3)、接触前の走行 30.1 分 (default は thr=0.5 k=3)
+variant             default 検出率 / 誤検出[/min]  誤検出≤0.2/min の検出率      誤検出≤0.5/min の検出率      誤検出≤1.0/min の検出率    
+cmd_vel@100         70.5% / 0.47             44.3% (thr=0.95 k=4)  80.7% (thr=0.65 k=1)  87.5% (thr=0.40 k=1)
+cmd_vel+frozen@100  70.5% / 0.47             44.3% (thr=0.95 k=4)  80.7% (thr=0.65 k=1)  87.5% (thr=0.40 k=1)
+cmd_vel@200         71.6% / 0.50             42.0% (thr=0.95 k=5)  78.4% (thr=0.75 k=1)  88.6% (thr=0.45 k=1)
+cmd_vel+frozen@200  71.6% / 0.50             42.0% (thr=0.95 k=5)  78.4% (thr=0.75 k=1)  88.6% (thr=0.45 k=1)
+odom@100            73.9% / 0.63             56.8% (thr=0.95 k=3)  72.7% (thr=0.60 k=3)  85.2% (thr=0.55 k=1)
+odom+frozen@100     73.9% / 0.63             56.8% (thr=0.95 k=3)  72.7% (thr=0.60 k=3)  85.2% (thr=0.55 k=1)
+odom@200            75.0% / 0.70             40.9% (thr=0.95 k=6)  68.2% (thr=0.85 k=3)  86.4% (thr=0.60 k=1)
+odom+frozen@200     75.0% / 0.70             40.9% (thr=0.95 k=6)  68.2% (thr=0.85 k=3)  86.4% (thr=0.60 k=1)
+both@100            69.3% / 0.50             54.5% (thr=0.95 k=3)  78.4% (thr=0.75 k=1)  89.8% (thr=0.40 k=1)
+both+frozen@100     69.3% / 0.50             54.5% (thr=0.95 k=3)  78.4% (thr=0.75 k=1)  89.8% (thr=0.40 k=1)
+both@200            73.9% / 0.67             43.2% (thr=0.95 k=8)  78.4% (thr=0.85 k=1)  86.4% (thr=0.55 k=1)
+both+frozen@200     73.9% / 0.67             43.2% (thr=0.95 k=8)  78.4% (thr=0.85 k=1)  86.4% (thr=0.55 k=1)
+
+out: runs/report/frozen_seed2

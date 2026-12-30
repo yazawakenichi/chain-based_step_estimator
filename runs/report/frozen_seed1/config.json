@@ -1,0 +1,29 @@
+{
+  "dataset_dir": "/home/yazawa/raspicat2/rosbags/chain/tsudanuma/tooi/dataset_circuit_v2",
+  "config": [
+    "cmd_vel=--extra cmd_vel",
+    "odom=--extra odom",
+    "both=--extra cmd_vel --extra odom"
+  ],
+  "common": "--task contact_onset",
+  "folds": 5,
+  "seed": 1,
+  "eval_epochs": [
+    100,
+    200
+  ],
+  "fa_budgets": "0.2,0.5,1.0",
+  "det_targets": "0.65,0.75",
+  "inner_folds": 0,
+  "frozen_extra": true,
+  "tolerance": 0.5,
+  "exclude": [],
+  "out": "runs/report/frozen_seed1",
+  "from_dir": null,
+  "device": "cuda",
+  "configs": {
+    "cmd_vel": "--extra cmd_vel",
+    "odom": "--extra odom",
+    "both": "--extra cmd_vel --extra odom"
+  }
+}
