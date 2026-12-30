@@ -276,7 +276,9 @@ def variant_key(variant: str, order: list[str]) -> tuple:
     """学習時と同じ並び (config.json の設定の順 → エポック → +frozen は元の直後) にするためのキー."""
     name, ep = variant.split('@')
     base = name.split('+')[0]
-    return order.index(base), int(ep), name != base
+    # baselines.py で足した設定 (config.json にない) は後ろに並べる
+    pos = order.index(base) if base in order else len(order)
+    return pos, base, int(ep), name != base
 
 
 def reanalyze(args: argparse.Namespace, budgets: list[float]) -> None:
@@ -370,6 +372,32 @@ def choose_point(points: list[dict], kind: str, value: float) -> dict:
     return max(points, key=lambda p: (p['detection_rate'], -p['fa_per_min']))
 
 
+def inner_score(op: dict, kind: str, value: float) -> tuple:
+    """エポックを選ぶときの内側の点の良さ (大きいほど良い)。choose_point と同じ優先順位."""
+    if kind == 'fa':
+        ok = op['fa_per_min'] <= value
+        return (1, op['detection_rate'], -op['fa_per_min']) if ok else (0, -op['fa_per_min'], op['detection_rate'])
+    ok = op['detection_rate'] >= value
+    return (1, -op['fa_per_min'], op['detection_rate']) if ok else (0, op['detection_rate'], -op['fa_per_min'])
+
+
+def nested_row(variant: str, criterion: str, per_bag: list[dict], chosen: list[str]) -> dict:
+    s = summarize(per_bag)
+    fa, mins = defaultdict(int), defaultdict(float)
+    for r in per_bag:
+        fa[area_of(r['scenario'])] += r['false_alarms']
+        mins[area_of(r['scenario'])] += r['free_time'] / 60
+    return {'variant': variant, 'criterion': criterion, **s,
+            **{f'fa_{g}_per_min': fa[g] / mins[g] if mins[g] else float('nan') for g in ('slope', 'flat', 'step')},
+            'chosen_thr_k': ' '.join(chosen)}
+
+
+def nested_line(row: dict) -> list[str]:
+    return [row['variant'], row['criterion'], f'{row["detected"]}/{row["n_contact_bags"]}',
+            f'{row["fa_per_min"]:.2f}', f'{row["fa_slope_per_min"]:.2f}',
+            f'{row["fa_flat_per_min"]:.2f}', f'{row["fa_step_per_min"]:.2f}']
+
+
 def analyze_nested(out_dir: Path, bags: list[Bag], folds: dict[str, int], oofs: dict, inners: dict,
                    warmup: int, tolerance: float, budgets: list[float], targets: list[float]) -> None:
     """入れ子の評価: 外側の各 fold で、内側の結果だけからしきい値と k を選び、外側の検証 fold に適用する.
@@ -395,18 +423,41 @@ def analyze_nested(out_dir: Path, bags: list[Bag], folds: dict[str, int], oofs: 
                 _, rows = evaluate_detection([b for b in bags if folds[b.rel] == f], oof,
                                              op['thr'], op['k'], warmup, tolerance)
                 per_bag += rows
-            s = summarize(per_bag)
-            fa, mins = defaultdict(int), defaultdict(float)
-            for r in per_bag:
-                fa[area_of(r['scenario'])] += r['false_alarms']
-                mins[area_of(r['scenario'])] += r['free_time'] / 60
-            row = {'variant': variant, 'criterion': f'{kind}{value}', **s,
-                   **{f'fa_{g}_per_min': fa[g] / mins[g] for g in ('slope', 'flat', 'step')},
-                   'chosen_thr_k': ' '.join(chosen)}
+            row = nested_row(variant, f'{kind}{value}', per_bag, chosen)
             rows_out.append(row)
-            table.append([variant, f'{kind}{value}', f'{s["detected"]}/{s["n_contact_bags"]}',
-                          f'{s["fa_per_min"]:.2f}', f'{row["fa_slope_per_min"]:.2f}',
-                          f'{row["fa_flat_per_min"]:.2f}', f'{row["fa_step_per_min"]:.2f}'])
+            table.append(nested_line(row))
+
+    # エポックも内側で選ぶ (@sel): 外側の各 fold で、全エポックの内側の結果から (エポック, しきい値, k) を選ぶ
+    epochs_of = defaultdict(list)
+    for v in inners:
+        name, ep = v.split('@')
+        epochs_of[name].append(int(ep))
+    sweeps = {}
+    for name in dict.fromkeys(v.split('@')[0] for v in oofs):
+        base = name.split('+')[0]
+        if base not in epochs_of:
+            continue
+        eps = sorted(epochs_of[base])
+        if len(eps) < 2 or not all(f'{name}@{e}' in oofs for e in eps):
+            continue
+        for kind, value in criteria:
+            per_bag, chosen = [], []
+            for f in range(n_folds):
+                inner_bags = [b for b in bags if folds[b.rel] != f]
+                cands = []
+                for e in eps:
+                    key = (base, e, f)
+                    if key not in sweeps:
+                        sweeps[key] = sweep(inner_bags, inners[f'{base}@{e}'][f], warmup, tolerance)
+                    cands.append((e, choose_point(sweeps[key], kind, value)))
+                e, op = max(cands, key=lambda c: inner_score(c[1], kind, value))
+                chosen.append(f'{e}:{op["thr"]:.2f}/{op["k"]}')
+                _, rows = evaluate_detection([b for b in bags if folds[b.rel] == f], oofs[f'{name}@{e}'],
+                                             op['thr'], op['k'], warmup, tolerance)
+                per_bag += rows
+            row = nested_row(f'{name}@sel', f'{kind}{value}', per_bag, chosen)
+            rows_out.append(row)
+            table.append(nested_line(row))
     write_csv(out_dir / 'nested_summary.csv', rows_out)
     header = ['variant', '基準', '検出', '誤検出/min', '坂', '平地', '段差前']
     widths = [max(len(str(r[i])) for r in [header] + table) for i in range(len(header))]
